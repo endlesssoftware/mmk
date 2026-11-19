@@ -46,6 +46,13 @@ worker subprocess. The code was there in previous versions, but the limit
 was defined incorrectly, so the continuation lines were 257 characters long,
 which was two characters too long for VAX.
 
+<HEAD1>(Action-line prefixes from macros)
+<P>
+The <quote>(@) and <quote>(-) action-line prefixes are now honoured when
+they are supplied by a macro at the start of an inference rule action
+line, such as a macro AT defined as <quote>(@). Previously the expanded
+prefix was passed to DCL.
+
 
 <CHAPTER>(New Features and Changes in MMK V5.1)
 <P>

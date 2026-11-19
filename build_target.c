@@ -96,6 +96,10 @@
 **	08-DEC-2012 V2.9-1  Craig Berry Unconditionally update double colon
 **					  targets with no sources, but not all
 **					  generic targets.
+**	19-NOV-2026 V2.10   Sneddon	Honour '@' and '-' action-line prefixes
+**					  supplied by macro expansion in
+**					  inference rule actions, e.g.
+**					  "$(AT) MESSAGE ..." with AT = @.
 **--
 */
 #pragma module BUILD_TARGET "V2.8-1"
@@ -118,6 +122,7 @@
     static unsigned int echo_ast();
     static unsigned int send_cmd_and_wait(SPHANDLE *, char *, int, unsigned int *);
     static void execute_command(SPHANDLE *, struct CMD *, char *);
+    static char *apply_expanded_prefixes(char *, int *, unsigned int *);
 
 /*
 ** Statics used with the subprocess and SP_MGR stuff
@@ -874,16 +879,19 @@ void close_subprocess (void) {
     if (spctx) {
     	lbr_flush();
     	for (cmd = do_last.flink; cmd != &do_last; cmd = cmd->flink) {
+    	    unsigned int cmdflags = cmd->flags;
+    	    char *cp;
     	    Resolve_Symbols(cmd->cmd, strlen(cmd->cmd), &tmp, &tmplen, 0);
-    	    if (verify == 2 || verify && (noaction || !(cmd->flags & CMD_M_NOECHO))) {
-    	    	INIT_SDESC(tmpdsc, tmplen, tmp);
+    	    cp = apply_expanded_prefixes(tmp, &tmplen, &cmdflags);
+    	    if (verify == 2 || verify && (noaction || !(cmdflags & CMD_M_NOECHO))) {
+    	    	INIT_SDESC(tmpdsc, tmplen, cp);
     	    	put_command(&tmpdsc);
     	    }
     	    if (noaction) {
     	    	status = SS$_NORMAL;
     	    } else {
     	    	unsigned int cmdstat;
-    	    	status = send_cmd_and_wait(&spctx, tmp, tmplen, &cmdstat);
+    	    	status = send_cmd_and_wait(&spctx, cp, tmplen, &cmdstat);
     	    	if (OK(status)) status = cmdstat;
     	    }
     	    free(tmp);
@@ -1070,22 +1078,24 @@ static unsigned int send_cmd_and_wait (SPHANDLE *spctxp, char *cmd, int cmdlen, 
 static void execute_command (SPHANDLE *spctxP, struct CMD *cmd, char *target_name) {
 
     int is_MMS_command, tmplen;
-    unsigned int status, s, cmdstat;
-    char *tmp;
+    unsigned int status, s, cmdstat, cmdflags;
+    char *tmp, *cp;
     struct dsc$descriptor tmpdsc;
 
     is_MMS_command = Resolve_Symbols(cmd->cmd, strlen(cmd->cmd), &tmp, &tmplen, 0);
-    if (verify == 2 || verify && (noaction || !(cmd->flags & CMD_M_NOECHO))) {
-    	INIT_SDESC(tmpdsc, tmplen, tmp);
+    cmdflags = cmd->flags;
+    cp = apply_expanded_prefixes(tmp, &tmplen, &cmdflags);
+    if (verify == 2 || verify && (noaction || !(cmdflags & CMD_M_NOECHO))) {
+    	INIT_SDESC(tmpdsc, tmplen, cp);
     	put_command(&tmpdsc);
     }
     if (!noaction || is_MMS_command) {
-    	status = send_cmd_and_wait(&spctx, tmp, tmplen, &cmdstat);
+    	status = send_cmd_and_wait(&spctx, cp, tmplen, &cmdstat);
     	if (!OK(status)) {
     	    lib$signal(MMK__ERRUPD, 2, status, target_name, status, 0);
     	} else {
     	    status = cmdstat;
-    	    if (!OK(status) && !(cmd->flags & CMD_M_IGNERR)) {
+    	    if (!OK(status) && !(cmdflags & CMD_M_IGNERR)) {
     	    	s = $VMS_STATUS_SEVERITY(status);
     	    	if (ignore == 0 || (ignore == 2 && s == STS$K_SEVERE) ||
     	    	    	(ignore == 1 && (s == STS$K_SEVERE || s == STS$K_ERROR)))
@@ -1096,3 +1106,73 @@ static void execute_command (SPHANDLE *spctxP, struct CMD *cmd, char *target_nam
     free(tmp);
 
 } /* execute_command */
+
+/*
+**++
+**  ROUTINE:	apply_expanded_prefixes
+**
+**  FUNCTIONAL DESCRIPTION:
+**
+**  	Action-line prefixes ('@' and '-') are recognised when the
+**  description file is parsed.  Most lines have their macros expanded
+**  first, but inference rule actions do not (see parse_descrip), so a
+**  prefix supplied by a macro there (for example, "$(AT) MESSAGE ..."
+**  where AT = @) only appears at execution time.  This routine applies
+**  the parser's rules to the expanded command, so such a prefix is
+**  honoured rather than passed to DCL.  It also covers a macro that was
+**  not yet defined when a line was parsed.  As in the parser, the
+**  prefix characters must be followed by a blank; "@FOO.COM" is left
+**  alone.
+**
+**  	The '<' and '>' (forced first/last) prefixes control which list
+**  a command is executed from, so they cannot be applied at this point
+**  and are not recognised.
+**
+**  RETURNS:	pointer into the command string, past any prefix
+**
+**  PROTOTYPE:
+**
+**  	apply_expanded_prefixes(char *cmd, int *len, unsigned int *flags)
+**
+**  cmd:    resolved command string, read only, by reference
+**  len:    length of command, modify, by reference
+**  flags:  command flags (CMD_M_xxx), modify, by reference
+**
+**  IMPLICIT INPUTS:	None.
+**
+**  IMPLICIT OUTPUTS:	None.
+**
+**  COMPLETION CODES:	None.
+**
+**  SIDE EFFECTS:   	None.
+**
+**--
+*/
+static char *apply_expanded_prefixes (char *cmd, int *len, unsigned int *flags) {
+
+    char *cp, *p, *end;
+    int found = 0;
+
+    cp = cmd;
+    end = cmd + *len;
+
+    while (cp < end && isspace(*cp)) cp++;
+
+    for (;;) {
+    	unsigned int newflags = 0;
+    	for (p = cp; p < end && (*p == '@' || *p == '-'); p++) {
+    	    newflags |= (*p == '@' ? CMD_M_NOECHO : CMD_M_IGNERR);
+    	}
+    	if (p == cp || p >= end || !isspace(*p)) break;
+    	*flags |= newflags;
+    	found = 1;
+    	while (p < end && isspace(*p)) p++;
+    	cp = p;
+    }
+
+    if (!found) return cmd;
+
+    *len = end - cp;
+    return cp;
+
+} /* apply_expanded_prefixes */
